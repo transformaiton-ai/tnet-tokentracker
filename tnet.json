@@ -1,0 +1,19 @@
+{
+  "id": "tnet-tokentracker",
+  "name": "TNet TokenTracker",
+  "version": "1.0.0",
+  "description": "Your Claude usage left and Claude Code session alerts, always on screen",
+  "repo": "transformaiton-ai/tnet-tokentracker",
+  "help": "https://www.transformaiton.net/tools/tnet-tokentracker",
+  "app": "app",
+  "electron": "45.6.0",
+  "iconWin": "assets/icon.ico",
+  "iconPng": "assets/icon.png",
+  "afterInstall": [
+    "TNet TokenTracker is open in the top-right corner of the screen, with its icon in the system tray (the menu bar on a Mac).",
+    "It shows how much of the Claude 5-hour and weekly limits is left, and plays a sound when a Claude Code session finishes or needs them.",
+    "Click a session in the list to jump to it. The sliders button at the top opens the settings.",
+    "It opens by itself when they sign in to the computer. To stop that, right-click the tray icon and untick the start option.",
+    "Help: https://www.transformaiton.net/tools/tnet-tokentracker"
+  ]
+}

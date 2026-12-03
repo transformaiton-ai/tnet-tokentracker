@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>TNet TokenTracker</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="panel" class="panel" hidden>
+    <header class="hdr">
+      <div class="brand"><span class="logo" aria-hidden="true"></span><span class="title"><b>TNet</b> TokenTracker</span><span id="plan" class="plan" hidden></span></div>
+      <div class="tools">
+        <button id="btnRefresh" class="ib" title="Refresh usage now" aria-label="Refresh usage now"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></button>
+        <button id="btnCompact" class="ib" title="Compact view" aria-label="Compact view"><svg viewBox="0 0 24 24"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l6-6"/><path d="M4 20l6-6"/></svg></button>
+        <button id="btnSettings" class="ib" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="8" cy="17" r="2"/></svg></button>
+        <button id="btnHide" class="ib" title="Hide (tray icon or Ctrl+Alt+U brings it back)" aria-label="Hide"><svg viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
+      </div>
+    </header>
+
+    <div id="mainView">
+      <section id="usage" class="usage"></section>
+      <div id="pace" class="pace" hidden></div>
+      <div class="meta"><span id="updated"></span><span id="metaRight"></span></div>
+      <section class="sessions">
+        <div class="sec"><span>Claude Code</span><span id="counts" class="counts"></span></div>
+        <div id="list" class="list"></div>
+      </section>
+    </div>
+
+    <div id="settingsView" class="settings" hidden></div>
+
+    <footer class="tnet">
+      <a href="https://www.transformaiton.net/tools" target="_blank" rel="noopener" title="More free tools from Transformaiton.net"><img src="tnet-logo.png" alt="">by Transformaiton</a>
+      <a href="https://www.transformaiton.net/tools/tnet-tokentracker" target="_blank" rel="noopener" title="How TNet TokenTracker works">Help</a>
+    </footer>
+  </main>
+
+  <div id="compact" class="compact" hidden>
+    <div id="cUsage" class="c-usage"></div>
+    <div id="cSess" class="c-sess"></div>
+    <button id="btnExpand" class="ib" title="Expand" aria-label="Expand"><svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M10 20H4v-6"/><path d="M20 4l-7 7"/><path d="M4 20l7-7"/></svg></button>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

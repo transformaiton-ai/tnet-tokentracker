@@ -1,0 +1,11 @@
+{
+  "name": "tnet-tokentracker",
+  "productName": "TNet TokenTracker",
+  "version": "1.0.0",
+  "description": "Always-on desktop widget: Claude plan usage (5-hour and weekly) and live Claude Code session status with sound alerts. A free tool from Transformaiton.net.",
+  "main": "main.js",
+  "private": true,
+  "license": "MIT",
+  "author": "Transformaiton (https://www.transformaiton.net)",
+  "homepage": "https://www.transformaiton.net/tools/tnet-tokentracker"
+}
