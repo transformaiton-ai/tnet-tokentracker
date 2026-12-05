@@ -4,7 +4,13 @@
 
 A free desktop widget for Claude Code users, from [Transformaiton.net](https://www.transformaiton.net/tools/tnet-tokentracker).
 
-![TNet TokenTracker on the desktop](docs/screenshot.png)
+![TNet TokenTracker on the desktop: 8% of the session left, and ALO, the Transformaiton robot, doing the potty dance](docs/screenshot.png)
+
+<p>
+  <img src="docs/countdown.png" width="300" alt="Out of Claude: a big countdown to the reset">
+  &nbsp;
+  <img src="docs/mini.png" width="420" alt="The mini view">
+</p>
 
 ## Install
 
@@ -33,6 +39,9 @@ Or install it yourself:
 ## What it does
 
 - **Usage left:** the percentage left of your 5-hour session limit and your weekly limit, with reset times. It is checked every 5 minutes, which you can change.
+- **ALO, our robot:** he lives in the widget and feels your usage. Plenty left, he floats and smiles. Past 75% he gets nervous. Past 90% he does the potty dance: he really has to go and can't hold it much longer. When you're out, he falls asleep until the reset.
+- **Out of Claude? A big countdown:** when your 5-hour or weekly limit is used up, the time until it resets shows in large numbers, ticking every second. The last ten seconds count down 10, 9, 8 … 0 like a rocket launch. You can turn this off in the settings.
+- **A party when you're back:** the moment the limit resets, a loud fanfare with cheering, fireworks on screen, ALO jumping for joy and a notification, so you know you can get back to work even if you walked away. You can turn this off too.
 - **Pace:** when you're using Claude fast, it tells you when you'd hit the limit, for example "At this pace you'll hit the session limit around 3:35 PM".
 - **Every Claude Code session:** the desktop app, VS Code, JetBrains and the terminal. Each one shows its live status:
   - **working**, with what it's doing ("Editing app.js", "Running command")
@@ -45,7 +54,9 @@ Or install it yourself:
 
   Click an alert to jump to that session.
 - **Stays out of the way:**
-  - always on top, or a small compact view
+  - always on top, or a mini view
+  - double-click the widget to switch between the full and the mini view
+  - make either one bigger (up to 2x for the mini view, 150% for the full view): in the settings, with Ctrl + mouse wheel, or Ctrl + plus/minus
   - a tray icon that shows the % left
   - `Ctrl+Alt+U` shows or hides it
   - it starts with your computer
@@ -88,8 +99,9 @@ Or ask your AI assistant to "uninstall TNet TokenTracker".
 - `app/`: the Electron app. It has no npm dependencies.
   - `main.js`: window, tray and alerts
   - `lib/usage.js`: the usage check
+  - `lib/reset.js`: knows when you're out and fires once when the limit resets
   - `lib/sessions.js`: session status
-  - `renderer/`: the widget's UI
+  - `renderer/`: the widget's UI. `alo.js` and `alo.png` are ALO, the same robot as in TNet Timer; `fireworks.js` is the party.
 - `app/tnet.js`: shared by every TNet tool. It handles the app's name and identity, the Start Menu entry, start at login, and links to our website.
 - `install.ps1` / `install.sh`: the shared TNet installer. It reads `tnet.json`.
 - To run from source on Windows:

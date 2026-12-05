@@ -7,6 +7,85 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- ALO's glow and gradients live here, outside the views: an SVG gradient inside a hidden view stops painting -->
+  <svg class="defs" aria-hidden="true" focusable="false">
+    <defs>
+      <radialGradient id="aloEye" cx="50%" cy="36%" r="72%">
+        <stop offset="0" stop-color="#f4feff"/>
+        <stop offset=".38" stop-color="#9ff7ff"/>
+        <stop offset="1" stop-color="#2cd4f6"/>
+      </radialGradient>
+      <radialGradient id="aloHalo">
+        <stop offset=".52" stop-color="#5ff0ff" stop-opacity="0"/>
+        <stop offset=".74" stop-color="#5ff0ff" stop-opacity=".8"/>
+        <stop offset="1" stop-color="#5ff0ff" stop-opacity="0"/>
+      </radialGradient>
+      <filter id="aloGlow" x="-70%" y="-70%" width="240%" height="240%">
+        <feGaussianBlur stdDeviation="5" result="b"/>
+        <feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+    </defs>
+  </svg>
+
+  <!-- ALO, the Transformaiton robot. One of him: he moves between the full and the mini view. -->
+  <div class="alo" id="alo" data-mode="idle" data-face="happy" title="ALO, from Transformaiton.net. Double-click to switch views">
+    <div class="alo-shadow"></div>
+    <div class="alo-anim">
+      <div class="alo-body">
+        <img src="alo.png" alt="ALO" draggable="false">
+        <svg class="alo-face" viewBox="0 0 493 629" aria-hidden="true">
+          <circle class="antenna-halo" cx="174" cy="59" r="52" fill="url(#aloHalo)"/>
+          <g transform="translate(224 262) rotate(-4.6)">
+            <g class="face-inner">
+              <g class="eyes" filter="url(#aloGlow)">
+                <g transform="translate(-63 -3)"><g class="eye eye-l"><g class="eye-mood">
+                  <rect class="e-open" x="-15" y="-24" width="30" height="48" rx="15" fill="url(#aloEye)"/>
+                  <path class="e-sad" d="M-15 -3 L15 -16 L15 12 Q15 24 0 24 Q-15 24 -15 12 Z" fill="url(#aloEye)"/>
+                  <path class="e-happy line" d="M-16 7 Q0 -17 16 7"/>
+                  <path class="e-line line" d="M-15 3 Q0 8 15 3"/>
+                  <path class="e-sq line" d="M-15 -15 L11 0 L-15 15"/>
+                </g></g></g>
+                <g transform="translate(63 -3)"><g class="eye eye-r"><g class="eye-mood">
+                  <rect class="e-open" x="-15" y="-24" width="30" height="48" rx="15" fill="url(#aloEye)"/>
+                  <path class="e-sad" d="M15 -3 L-15 -16 L-15 12 Q-15 24 0 24 Q15 24 15 12 Z" fill="url(#aloEye)"/>
+                  <path class="e-happy line" d="M-16 7 Q0 -17 16 7"/>
+                  <path class="e-line line" d="M-15 3 Q0 8 15 3"/>
+                  <path class="e-sq line" d="M15 -15 L-11 0 L15 15"/>
+                </g></g></g>
+              </g>
+              <g class="mouth" filter="url(#aloGlow)">
+                <path class="m m-smile" d="M-21 19 L21 19 A21 21 0 0 1 -21 19 Z" fill="url(#aloEye)"/>
+                <path class="m m-grin" d="M-28 13 L28 13 A28 27 0 0 1 -28 13 Z" fill="url(#aloEye)"/>
+                <path class="m m-soft line" d="M-14 26 Q0 37 14 26"/>
+                <ellipse class="m m-o" cx="0" cy="30" rx="8" ry="10" fill="url(#aloEye)"/>
+                <ellipse class="m m-oo" cx="0" cy="31" rx="11" ry="14" fill="url(#aloEye)"/>
+                <path class="m m-frown line" d="M-15 38 Q0 25 15 38"/>
+                <path class="m m-wavy line" d="M-26 31 Q-19.5 22 -13 31 Q-6.5 40 0 31 Q6.5 22 13 31 Q19.5 40 26 31"/>
+              </g>
+            </g>
+            <g class="gloss">
+              <path d="M54 -67 Q92 -64 102 -32"/>
+              <circle cx="-96" cy="50" r="3.5"/>
+            </g>
+          </g>
+          <g class="sweat">
+            <g transform="translate(70 175)"><path class="drop d1" d="M0 -30 Q17 -4 17 9 A17 17 0 0 1 -17 9 Q-17 -4 0 -30 Z"/></g>
+            <g transform="translate(425 150)"><path class="drop d2" d="M0 -30 Q17 -4 17 9 A17 17 0 0 1 -17 9 Q-17 -4 0 -30 Z"/></g>
+            <g transform="translate(405 255) scale(.75)"><path class="drop d3" d="M0 -30 Q17 -4 17 9 A17 17 0 0 1 -17 9 Q-17 -4 0 -30 Z"/></g>
+          </g>
+          <g class="zzz">
+            <text x="340" y="150" font-size="44">z</text>
+            <text x="372" y="112" font-size="56">z</text>
+            <text x="408" y="70" font-size="70">Z</text>
+          </g>
+        </svg>
+      </div>
+    </div>
+    <div class="alo-bubble" aria-hidden="true"><span>🚽</span></div>
+  </div>
+
+  <canvas id="fx" class="fx" aria-hidden="true"></canvas>
+
   <main id="panel" class="panel" hidden>
     <header class="hdr">
       <div class="brand"><span class="logo" aria-hidden="true"></span><span class="title"><b>TNet</b> TokenTracker</span><span id="plan" class="plan" hidden></span></div>
@@ -19,7 +98,20 @@
     </header>
 
     <div id="mainView">
-      <section id="usage" class="usage"></section>
+      <div class="hero">
+        <div id="aloCol" class="alo-col">
+          <div id="pAlo" class="alo-box"></div>
+          <div id="aloSay" class="alo-say"></div>
+        </div>
+        <div class="hero-r">
+          <div id="out" class="out" hidden>
+            <div class="out-h" id="outH"></div>
+            <div class="out-t" id="outT"></div>
+            <div class="out-s" id="outS"></div>
+          </div>
+          <section id="usage" class="usage"></section>
+        </div>
+      </div>
       <div id="pace" class="pace" hidden></div>
       <div class="meta"><span id="updated"></span><span id="metaRight"></span></div>
       <section class="sessions">
@@ -37,11 +129,14 @@
   </main>
 
   <div id="compact" class="compact" hidden>
+    <div id="cAlo" class="alo-box c-alo"></div>
     <div id="cUsage" class="c-usage"></div>
     <div id="cSess" class="c-sess"></div>
     <button id="btnExpand" class="ib" title="Expand" aria-label="Expand"><svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M10 20H4v-6"/><path d="M20 4l-7 7"/><path d="M4 20l7-7"/></svg></button>
   </div>
 
+  <script src="alo.js"></script>
+  <script src="fireworks.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

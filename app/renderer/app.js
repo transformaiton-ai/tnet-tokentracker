@@ -1,5 +1,5 @@
 'use strict';
-/* global pulse */
+/* global pulse, Alo, Fireworks */
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -17,6 +17,12 @@ function fmtReset(ms) {
   if (d.toDateString() === tomorrow.toDateString()) return `tomorrow ${fmtTime(ms)}`;
   return `${d.toLocaleDateString([], { weekday: 'short' })} ${fmtTime(ms)}`;
 }
+/** "at 10:00 AM", "tomorrow at 9:00 AM", "Mon at 9:00 AM" */
+function fmtWhen(ms) {
+  const r = fmtReset(ms);
+  const t = fmtTime(ms);
+  return r === t ? `at ${t}` : `${r.slice(0, -t.length)}at ${t}`;
+}
 function fmtSpan(ms) {
   if (ms <= 0) return 'now';
   const m = Math.max(1, Math.round(ms / 60000));
@@ -24,6 +30,17 @@ function fmtSpan(ms) {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ${String(m % 60).padStart(2, '0')}m`;
   return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+/** The big countdown: 2:49:59, 49:59, or 3d 4h 12m for a weekly limit */
+function fmtCountdown(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const p = (n) => String(n).padStart(2, '0');
+  if (d) return `${d}d ${h}h ${p(m)}m`;
+  if (h) return `${h}:${p(m)}:${p(s % 60)}`;
+  return `${m}:${p(s % 60)}`;
 }
 function fmtElapsed(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -47,6 +64,9 @@ const sev = (p) => (p >= 90 ? 'crit' : p >= 75 ? 'warn' : 'ok');
 // the server's reset stamp drifts by a second between calls (4:59:59 vs 5:00:00)
 const resetMs = (l) => (l && l.resetsAt ? Math.round(Date.parse(l.resetsAt) / 60000) * 60000 : null);
 const visibleLimits = (u) => (u ? u.limits.filter((l) => l.kind === 'session' || l.group === 'weekly' || l.kind.startsWith('weekly')) : []);
+// the two limits that stop you working (a full Opus-only week still leaves the other models)
+const blocking = (u) => (u ? u.limits.filter((l) => l.kind === 'session' || l.kind === 'weekly_all') : []);
+const worstPercent = () => Math.max(0, ...blocking(S && S.usage).map((l) => l.percent || 0));
 
 const APP_ICONS = {
   Desktop: '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
@@ -60,12 +80,199 @@ const SVG = {
   folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
 };
 
+// ----------------------------------------------------------- out of Claude --
+// When a limit is used up the widget counts down to the reset in big numbers, counts the last
+// ten seconds like a rocket launch, and throws a party when Claude is back.
+const LAUNCH_S = 10;
+const PARTY_MS = 12000;
+let demoUntil = 0; // "Test the launch": a pretend reset a few seconds away
+let partyUntil = 0; // the party after a reset is on until then
+let liftoffUntil = 0; // "Lift off!" shows until then
+let handledUntil = 0; // the reset whose zero we've already reached
+let shownN = null; // the launch number on screen (10…1)
+
+const outUntil = () => demoUntil || (S && S.outUntil) || 0;
+const bigOn = () => !!(demoUntil || (S && S.settings.bigCountdown));
+
+const ZERO_MS = 1600; // how long the big 0 stays up before the party takes over
+
+/** zero › party › launch › out › liftoff › normal */
+function phase(now = Date.now()) {
+  if (liftoffUntil && now < liftoffUntil - 4000 + ZERO_MS) return 'zero';
+  if (partyUntil > now) return 'party';
+  const left = outUntil() - now;
+  if (outUntil() && left > 0) return bigOn() && left <= LAUNCH_S * 1000 ? 'launch' : 'out';
+  if (liftoffUntil > now) return 'liftoff';
+  return 'normal';
+}
+
+function whichLimit() {
+  if (demoUntil) return 'test run';
+  const out = blocking(S.usage).filter((l) => l.percent >= 100).map((l) => l.kind);
+  return out.includes('weekly_all') ? 'weekly limit' : '5-hour limit';
+}
+
+/** What the big banner (and the mini view) show right now, or null. */
+function banner(now) {
+  const ph = phase(now);
+  const until = outUntil();
+  if (ph === 'party') return { cls: 'party', h: "You're back!", t: '🎉 Claude is ready', s: 'Your limit has reset. Time to get back to work!', c: 'Back!' };
+  if (ph === 'zero') return { cls: 'launch', h: 'Lift off! 🚀', t: '0', s: 'Claude is back!', c: '0', ch: 'Lift off!' };
+  if (ph === 'liftoff') return { cls: 'liftoff', h: 'Lift off!', t: '🚀', s: 'Claude is back', c: '🚀' };
+  if (ph === 'launch') return { cls: 'launch', h: 'Launching in', t: String(Math.ceil((until - now) / 1000)), s: 'Claude is coming back. Get ready!', c: String(Math.ceil((until - now) / 1000)), ch: 'Launch in' };
+  if (ph === 'out' && bigOn()) return { cls: '', h: `Out of Claude · ${whichLimit()}`, t: fmtCountdown(until - now), s: `Back ${fmtWhen(until)}`, c: fmtCountdown(until - now), ch: 'Claude back in' };
+  return null;
+}
+
+function renderOut(now) {
+  const el = $('#out');
+  const b = view === 'main' ? banner(now) : null;
+  el.hidden = !b;
+  if (!b) return;
+  const cls = `out ${b.cls}`.trim();
+  if (el.className !== cls) el.className = cls;
+  if ($('#outH').textContent !== b.h) $('#outH').textContent = b.h;
+  if ($('#outT').textContent !== b.t) $('#outT').textContent = b.t;
+  if ($('#outS').textContent !== b.s) $('#outS').textContent = b.s;
+}
+
+/** Restart the number's "pop" so each second of the launch lands with a bump. */
+function popNumber() {
+  for (const el of [$('#outT'), $('#cT')]) {
+    if (!el) continue;
+    el.classList.remove('tick');
+    void el.offsetWidth;
+    el.classList.add('tick');
+  }
+}
+
+function launchTick(now) {
+  const until = outUntil();
+  if (!until) {
+    shownN = null;
+    return;
+  }
+  const left = until - now;
+  if (left > 0) {
+    const n = Math.ceil(left / 1000);
+    if (bigOn() && n <= LAUNCH_S && n !== shownN) {
+      shownN = n;
+      beep(n);
+      render();
+      popNumber();
+      if (n === LAUNCH_S) Alo.shake();
+    }
+    return;
+  }
+  if (handledUntil === until) return; // zero already reached; waiting for the main process to catch up
+  handledUntil = until;
+  shownN = null;
+  if (bigOn()) {
+    liftoffUntil = now + 4000;
+    beep(0);
+    setTimeout(popNumber, 0);
+    setTimeout(render, ZERO_MS + 20);
+  }
+  if (until === demoUntil) {
+    demoUntil = 0;
+    pulse.test('celebrate'); // the real party, from the main process
+  }
+  render();
+  setTimeout(render, 4050);
+}
+
+function startDemo() {
+  demoUntil = Math.ceil((Date.now() + 13000) / 1000) * 1000; // a whole second, so the numbers flip on time
+  handledUntil = 0;
+  view = 'main';
+  render();
+}
+
+function celebrate(volume) {
+  partyUntil = Date.now() + PARTY_MS; // a big 0 still on screen stays up for its moment first
+  playParty(volume);
+  render(); // the mini view pops open for the party
+  Alo.cheer();
+  setTimeout(() => Fireworks.show({ count: 9, span: 3800 }), 250); // after the window has grown
+  setTimeout(() => Fireworks.show({ count: 9, span: 3800 }), 5200);
+  setTimeout(() => Alo.cheer(), 6000);
+  setTimeout(render, PARTY_MS + 50);
+}
+
+// -------------------------------------------------------------------- ALO --
+const POTTY_SAY = ['Gotta go!', "Can't hold it!", 'Hurry!!', 'Where is the loo?!', 'Almost out!'];
+let aloMode = '';
+let say = null; // a line ALO says for a moment after you poke him: { text, until }
+
+function aloMood(now) {
+  const ph = phase(now);
+  const worst = worstPercent();
+  if (ph === 'party' || ph === 'liftoff' || ph === 'zero') return { mode: 'party', face: 'joy', say: ph === 'party' ? "We're back!" : 'Lift off!', cls: 'party' };
+  if (ph === 'launch') return { mode: 'final', face: 'shock', say: 'Here we go…', cls: 'hot' };
+  if (ph === 'out') return { mode: 'sleep', face: 'sleep', say: bigOn() ? 'Zzz…' : `Zzz… back ${fmtReset(outUntil())}` };
+  if (!S.usage) return { mode: 'idle', face: 'happy', say: '' };
+  if (worst >= 90) return { mode: 'potty', face: 'squeeze', say: POTTY_SAY[Math.floor(now / 2200) % POTTY_SAY.length], cls: 'hot' };
+  if (worst >= 75) return { mode: 'hurry', face: 'worried', say: 'Uh oh…' };
+  if (worst >= 50) return { mode: 'calm', face: 'calm', say: '' };
+  return { mode: 'idle', face: 'happy', say: '' };
+}
+
+function updateAlo(now) {
+  if (!S || !S.settings.showAlo) return;
+  const m = aloMood(now);
+  if (m.mode !== aloMode) {
+    if (m.mode === 'potty' || m.mode === 'hurry') Alo.shake();
+    aloMode = m.mode;
+  }
+  Alo.setMode(m.mode);
+  Alo.setFace(m.face);
+  if (m.mode === 'potty' && Math.random() < 0.18) Alo.flash('shock', 420); // eyes pop now and then
+  const line = say && say.until > now ? say.text : m.say;
+  const el = $('#aloSay');
+  if (el.textContent !== line) el.textContent = line;
+  const cls = `alo-say ${say && say.until > now ? '' : m.cls || ''}`.trim();
+  if (el.className !== cls) el.className = cls;
+}
+
+function pokeAlo() {
+  const now = Date.now();
+  if (aloMode === 'potty') {
+    Alo.shake();
+    say = { text: "Don't poke me now!!", until: now + 2200 };
+  } else if (aloMode === 'sleep') {
+    Alo.flash('worried', 900);
+    say = { text: '5 more minutes…', until: now + 2200 };
+  } else {
+    Alo.hop();
+    Alo.flash('wink', 700);
+    say = { text: "Hi, I'm ALO!", until: now + 1800 };
+  }
+  updateAlo(now);
+  setTimeout(() => updateAlo(Date.now()), 2300);
+}
+
+function placeAlo(compact) {
+  const show = !!S.settings.showAlo;
+  $('#aloCol').hidden = !show;
+  $('#cAlo').hidden = !show;
+  $('.hero').classList.toggle('no-alo', !show);
+  const host = compact ? $('#cAlo') : $('#pAlo');
+  const alo = $('#alo');
+  if (show && alo.parentNode !== host) host.appendChild(alo);
+}
+
 // ------------------------------------------------------------------ render --
 function render() {
   if (!S) return;
-  const compact = !!S.settings.compact;
+  const now = Date.now();
+  // the mini view pops open for the party, then folds back
+  const compact = !!S.settings.compact && phase(now) !== 'party';
+  const root = document.documentElement.style;
+  root.setProperty('--pz', S.settings.panelSize || 1);
+  root.setProperty('--cz', S.settings.compactSize || 1.25);
   $('#panel').hidden = compact;
   $('#compact').hidden = !compact;
+  placeAlo(compact);
   if (compact) renderCompact();
   else {
     $('#mainView').hidden = view !== 'main';
@@ -101,11 +308,13 @@ function renderUsage() {
     if (S.usageError) {
       el.innerHTML = `<div class="state-card"><b>Can't read your usage yet</b>${esc(S.usageError.message)}<br><button class="btn" data-retry>Try again</button></div>`;
     } else el.innerHTML = '<div class="skel"></div><div class="skel"></div>';
+    el.dataset.html = '';
     return;
   }
   const lims = visibleLimits(u);
   if (!lims.length) {
     el.innerHTML = '<div class="state-card"><b>No plan limits reported</b>Your account did not return session or weekly limits.</div>';
+    el.dataset.html = '';
     return;
   }
   const mode = S.settings.showMode;
@@ -144,7 +353,7 @@ function renderPace() {
   } else if (ps && ps.ratePerHour >= 1) {
     text = `Burning ~${Math.round(ps.ratePerHour)}% an hour · you'll make it to the reset`;
   }
-  el.hidden = !text || !S.usage;
+  el.hidden = !text || !S.usage || phase() !== 'normal';
   el.textContent = text;
   el.classList.toggle('warn', warn);
 }
@@ -228,15 +437,26 @@ function ring(p) {
 function renderCompact() {
   const u = S.usage;
   const mode = S.settings.showMode;
-  const lims = visibleLimits(u).filter((l) => l.kind === 'session' || l.kind === 'weekly_all');
-  let html = lims.map((l) => {
-    const used = Math.max(0, Math.min(100, l.percent));
-    const val = mode === 'used' ? used : 100 - used;
-    const label = l.kind === 'session' ? 'session' : 'week';
-    return `<div class="cu ${sev(used)}" title="${esc(limitMeta(l)[0])}: ${used}% used${l.resetsAt ? ` · resets ${esc(fmtReset(resetMs(l)))}` : ''}">${ring(used)}<div><b>${val}%</b><small>${label} ${mode}</small></div></div>`;
-  }).join('');
-  if (!u) html = `<div class="cu"><div><b>–</b><small>${S.usageError ? 'usage unavailable' : 'loading'}</small></div></div>`;
-  $('#cUsage').innerHTML = html;
+  const b = banner(Date.now());
+  let html;
+  if (b) {
+    // out of Claude: the countdown is all that matters
+    html = `<div class="c-out ${b.cls}" title="${esc(b.h)} · ${esc(b.s)}"><small>${esc(b.ch || b.h)}</small><b id="cT">${esc(b.c)}</b></div>`;
+  } else {
+    const lims = visibleLimits(u).filter((l) => l.kind === 'session' || l.kind === 'weekly_all');
+    html = lims.map((l) => {
+      const used = Math.max(0, Math.min(100, l.percent));
+      const val = mode === 'used' ? used : 100 - used;
+      const label = l.kind === 'session' ? 'session' : 'week';
+      return `<div class="cu ${sev(used)}" title="${esc(limitMeta(l)[0])}: ${used}% used${l.resetsAt ? ` · resets ${esc(fmtReset(resetMs(l)))}` : ''}">${ring(used)}<div><b>${val}%</b><small>${label} ${mode}</small></div></div>`;
+    }).join('');
+    if (!u) html = `<div class="cu"><div><b>–</b><small>${S.usageError ? 'usage unavailable' : 'loading'}</small></div></div>`;
+  }
+  const cu = $('#cUsage');
+  if (cu.dataset.html !== html) {
+    cu.innerHTML = html;
+    cu.dataset.html = html;
+  }
   const ss = S.sessions;
   const n = (f) => ss.filter(f).length;
   const waiting = n((s) => s.state === 'waiting');
@@ -249,14 +469,18 @@ function renderCompact() {
   ].join('');
 }
 
-// Cheap per-second update of countdowns and timers.
+// Per-second update of countdowns, timers and ALO. Runs on the second, so the countdown flips on time.
 function tick() {
   if (!S) return;
   const now = Date.now();
+  launchTick(now);
   document.querySelectorAll('[data-reset]').forEach((el) => {
     const t = Number(el.dataset.reset);
     el.textContent = t ? `Resets ${fmtReset(t)} · in ${fmtSpan(t - now)}` : '';
   });
+  if (S.settings.compact && !$('#compact').hidden) renderCompact();
+  else renderOut(now);
+  updateAlo(now);
   const byId = new Map(S.sessions.map((s) => [s.id, s]));
   document.querySelectorAll('.row').forEach((row) => {
     const s = byId.get(row.dataset.id);
@@ -275,13 +499,25 @@ function tick() {
     right.textContent = S.nextFetchAt && !S.fetching ? `next check in ${fmtSpan(S.nextFetchAt - now)}` : '';
   }
 }
+function tickLoop() {
+  tick();
+  setTimeout(tickLoop, 1000 - (Date.now() % 1000) + 15);
+}
 
 // ------------------------------------------------------------- settings --
+const SIZE_OPTS = {
+  compactSize: [[1, 'S'], [1.25, 'M'], [1.5, 'L'], [2, 'XL']],
+  panelSize: [[1, '100%'], [1.15, '115%'], [1.3, '130%'], [1.5, '150%']],
+};
 const SETTINGS_UI = [
   { h: 'Usage' },
   { k: 'showMode', label: 'Big number shows', type: 'seg', opts: [['left', '% left'], ['used', '% used']] },
   { k: 'pollMinutes', label: 'Check usage every', type: 'sel', opts: [[1, '1 min'], [2, '2 min'], [5, '5 min'], [10, '10 min'], [15, '15 min']] },
   { k: 'notifyUsage', label: 'Warn at 80% and 95%', type: 'tog' },
+  { h: 'When you run out' },
+  { k: 'bigCountdown', label: 'Big countdown to the reset', type: 'tog' },
+  { k: 'celebrateReset', label: 'Loud party when Claude is back', type: 'tog' },
+  { type: 'launch' },
   { h: 'Claude Code alerts' },
   { k: 'notifyDone', label: 'When a session finishes', type: 'tog' },
   { k: 'doneMinSeconds', label: 'only if it worked at least', type: 'sel', sub: true, opts: [[0, 'any time'], [10, '10 sec'], [30, '30 sec'], [60, '1 min'], [180, '3 min'], [600, '10 min']] },
@@ -291,6 +527,10 @@ const SETTINGS_UI = [
   { k: 'volume', label: 'volume', type: 'range', sub: true, min: 0, max: 1, step: 0.05 },
   { type: 'tests' },
   { h: 'Widget' },
+  { k: 'showAlo', label: 'Show ALO', type: 'tog' },
+  { k: 'compactSize', label: 'Mini view size', type: 'seg', num: true, opts: SIZE_OPTS.compactSize },
+  { k: 'panelSize', label: 'Full view size', type: 'seg', num: true, opts: SIZE_OPTS.panelSize },
+  { type: 'note', text: 'Double-click the widget to switch between the full and the mini view. Ctrl + mouse wheel makes it bigger or smaller.' },
   { k: 'showIdle', label: 'List idle sessions', type: 'tog' },
   { k: 'alwaysOnTop', label: 'Always on top', type: 'tog' },
   { k: 'opacity', label: 'Opacity', type: 'range', min: 0.4, max: 1, step: 0.05 },
@@ -321,6 +561,14 @@ function renderSettings() {
       html += '<div class="tests"><button class="btn" data-test="done">Test “done”</button><button class="btn" data-test="waiting">Test “needs you”</button><button class="btn" data-test="alert">Test limit</button></div>';
       continue;
     }
+    if (it.type === 'launch') {
+      html += '<div class="tests"><button class="btn" data-launch>Test the launch and party (13 sec)</button></div>';
+      continue;
+    }
+    if (it.type === 'note') {
+      html += `<p class="s-note" style="margin:2px 0 6px">${esc(it.text)}</p>`;
+      continue;
+    }
     let ctl = '';
     const v = st[it.k];
     if (it.type === 'tog') ctl = `<button class="tog${v ? ' on' : ''}" data-k="${it.k}" role="switch" aria-label="${esc(it.label)}"></button>`;
@@ -342,14 +590,28 @@ function onSettingsInput(e) {
   const def = SETTINGS_UI.find((x) => x.k === k);
   if (!def) return;
   if (def.type === 'tog' && e.type === 'click') pulse.setSetting(k, !S.settings[k]);
-  else if (def.type === 'seg' && e.type === 'click' && e.target.dataset.v) pulse.setSetting(k, e.target.dataset.v);
+  else if (def.type === 'seg' && e.type === 'click' && e.target.dataset.v) pulse.setSetting(k, def.num ? Number(e.target.dataset.v) : e.target.dataset.v);
   else if (def.type === 'sel' && e.type === 'change') pulse.setSetting(k, Number(t.value));
   else if (def.type === 'range' && e.type === 'input') pulse.setSetting(k, Number(t.value));
+}
+
+/** One size step up or down for the view on screen (Ctrl + wheel, Ctrl + plus/minus). */
+let lastZoomAt = 0;
+function stepSize(dir) {
+  if (!S || Date.now() - lastZoomAt < 160) return;
+  const key = S.settings.compact ? 'compactSize' : 'panelSize';
+  const vals = SIZE_OPTS[key].map(([v]) => v);
+  const i = Math.max(0, vals.indexOf(S.settings[key]));
+  const j = dir === 0 ? (key === 'compactSize' ? 1 : 0) : Math.max(0, Math.min(vals.length - 1, i + dir));
+  if (vals[j] === S.settings[key]) return;
+  lastZoomAt = Date.now();
+  pulse.setSetting(key, vals[j]);
 }
 
 // ----------------------------------------------------------------- sounds --
 let actx = null;
 let master = null;
+let noiseBuf = null;
 function audio() {
   if (!actx) {
     actx = new AudioContext();
@@ -360,7 +622,7 @@ function audio() {
   if (actx.state === 'suspended') actx.resume();
   return actx;
 }
-function bell(freq, t, v, len = 1.1) {
+function bell(freq, t, v, len = 1.1, dest = master) {
   for (const [mult, amp] of [[1, 1], [2, 0.3], [3.01, 0.12], [4.2, 0.05]]) {
     const o = actx.createOscillator();
     const g = actx.createGain();
@@ -370,7 +632,7 @@ function bell(freq, t, v, len = 1.1) {
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(v * amp, t + 0.006);
     g.gain.exponentialRampToValueAtTime(0.0001, end);
-    o.connect(g).connect(master);
+    o.connect(g).connect(dest);
     o.start(t);
     o.stop(end + 0.05);
   }
@@ -385,6 +647,200 @@ function playSound(kind, volume) {
     const c = audio();
     master.gain.value = Math.max(0, Math.min(1, volume ?? 0.7)) * 0.55;
     (SOUNDS[kind] || SOUNDS.done)(c.currentTime + 0.03, 0.6);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+/** The launch countdown: a blip each second, higher for the last three. */
+function beep(n) {
+  if (!S.settings.sound && !demoUntil) return;
+  try {
+    const c = audio();
+    master.gain.value = Math.max(0, Math.min(1, S.settings.volume ?? 0.7)) * 0.55;
+    if (n === 0) bell(1760, c.currentTime + 0.01, 0.8, 1.2); // lift-off
+    else bell(n <= 3 ? 1319 : 880, c.currentTime + 0.01, 0.7, n <= 3 ? 0.5 : 0.32);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+// The party: lift-off whoosh, a big boom, a brass fanfare, cymbal, cheering crowd, fireworks
+// crackle and two party horns. Loud on purpose: it's how people know they can work again.
+function noise(t, len, dest, filter, freq, q = 1) {
+  if (!noiseBuf) {
+    noiseBuf = actx.createBuffer(1, actx.sampleRate * 2, actx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const src = actx.createBufferSource();
+  src.buffer = noiseBuf;
+  src.loop = true;
+  const f = actx.createBiquadFilter();
+  f.type = filter;
+  f.frequency.value = freq;
+  f.Q.value = q;
+  const g = actx.createGain();
+  g.gain.value = 0;
+  src.connect(f).connect(g).connect(dest);
+  src.start(t, Math.random() * 1.5);
+  src.stop(t + len + 0.05);
+  return { f, g };
+}
+function brass(freq, t, len, v, dest) {
+  const f = actx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.Q.value = 2;
+  f.frequency.setValueAtTime(freq * 1.2, t);
+  f.frequency.exponentialRampToValueAtTime(freq * 7, t + 0.06);
+  f.frequency.exponentialRampToValueAtTime(freq * 3.2, t + len);
+  const g = actx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(v, t + 0.025);
+  g.gain.exponentialRampToValueAtTime(v * 0.7, t + Math.min(0.2, len));
+  g.gain.setValueAtTime(v * 0.7, t + len);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + len + 0.18);
+  f.connect(g).connect(dest);
+  let lfo = null;
+  if (len > 0.5) {
+    lfo = actx.createOscillator();
+    const depth = actx.createGain();
+    lfo.frequency.value = 5.5;
+    depth.gain.value = 9;
+    lfo.connect(depth);
+    lfo.start(t + 0.25);
+    lfo.stop(t + len + 0.2);
+    lfo.depth = depth;
+  }
+  for (const det of [-7, 0, 7]) {
+    const o = actx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.value = freq;
+    o.detune.value = det;
+    if (lfo) lfo.depth.connect(o.detune);
+    o.connect(f);
+    o.start(t);
+    o.stop(t + len + 0.25);
+  }
+}
+function boom(t, v, dest) {
+  const o = actx.createOscillator();
+  const g = actx.createGain();
+  o.frequency.setValueAtTime(150, t);
+  o.frequency.exponentialRampToValueAtTime(42, t + 0.45);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(v, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+  o.connect(g).connect(dest);
+  o.start(t);
+  o.stop(t + 0.75);
+  const n = noise(t, 0.5, dest, 'lowpass', 1100);
+  n.g.gain.setValueAtTime(v * 0.8, t);
+  n.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+}
+function horn(t, dest) {
+  const o = actx.createOscillator();
+  const f = actx.createBiquadFilter();
+  const g = actx.createGain();
+  const trem = actx.createOscillator();
+  const td = actx.createGain();
+  o.type = 'sawtooth';
+  o.frequency.setValueAtTime(290, t);
+  o.frequency.exponentialRampToValueAtTime(560, t + 0.12);
+  o.frequency.setValueAtTime(560, t + 0.55);
+  o.frequency.exponentialRampToValueAtTime(500, t + 0.75);
+  f.type = 'lowpass';
+  f.frequency.value = 2200;
+  trem.frequency.value = 22;
+  td.gain.value = 0.12;
+  trem.connect(td).connect(g.gain);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.32, t + 0.04);
+  g.gain.setValueAtTime(0.32, t + 0.6);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.8);
+  o.connect(f).connect(g).connect(dest);
+  for (const x of [o, trem]) {
+    x.start(t);
+    x.stop(t + 0.85);
+  }
+}
+function playParty(volume) {
+  try {
+    const c = audio();
+    const out = c.createGain();
+    out.gain.value = Math.max(0.85, Math.min(1, volume ?? 1)); // loud, whatever the alert volume
+    const comp = c.createDynamicsCompressor();
+    comp.threshold.value = -8;
+    comp.knee.value = 6;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.2;
+    out.connect(comp).connect(c.destination);
+    const t = c.currentTime + 0.04;
+
+    // lift-off: a rising whoosh into a boom
+    const w = noise(t, 0.9, out, 'bandpass', 300, 1.4);
+    w.f.frequency.setValueAtTime(250, t);
+    w.f.frequency.exponentialRampToValueAtTime(3200, t + 0.8);
+    w.g.gain.setValueAtTime(0.0001, t);
+    w.g.gain.exponentialRampToValueAtTime(0.7, t + 0.7);
+    w.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+    boom(t + 0.8, 1, out);
+
+    // the fanfare: up the chord, then a big held top note over the full chord
+    const f0 = t + 0.85;
+    const N = { G4: 392, C5: 523.25, E5: 659.25, G5: 783.99, C6: 1046.5, C4: 261.63, E4: 329.63 };
+    [['G4', 0, 0.12], ['C5', 0.14, 0.12], ['E5', 0.28, 0.12], ['G5', 0.42, 0.34], ['E5', 0.82, 0.13], ['G5', 0.98, 0.13]]
+      .forEach(([n, at, len]) => brass(N[n], f0 + at, len, 0.32, out));
+    const hit = f0 + 1.14;
+    brass(N.C6, hit, 1.5, 0.34, out);
+    for (const n of ['C4', 'E4', 'G4', 'C5', 'E5']) brass(N[n], hit, 1.5, 0.13, out);
+    boom(hit, 0.9, out);
+    const crash = noise(hit, 2, out, 'highpass', 5200, 0.7);
+    crash.g.gain.setValueAtTime(0.5, hit);
+    crash.g.gain.exponentialRampToValueAtTime(0.0001, hit + 1.9);
+
+    // the crowd goes wild
+    for (const [freq, lvl] of [[900, 0.26], [2100, 0.2]]) {
+      const cr = noise(f0, 4.2, out, 'bandpass', freq, 0.7);
+      cr.g.gain.setValueAtTime(0.0001, f0);
+      cr.g.gain.exponentialRampToValueAtTime(lvl, f0 + 0.5);
+      cr.g.gain.setValueAtTime(lvl, f0 + 2.6);
+      cr.g.gain.exponentialRampToValueAtTime(0.0001, f0 + 4.1);
+    }
+    for (let i = 0; i < 4; i++) {
+      // "wooo!" whistles
+      const at = f0 + 0.3 + i * 0.45 + Math.random() * 0.2;
+      const o = c.createOscillator();
+      const g = c.createGain();
+      o.type = 'triangle';
+      const base = 900 + Math.random() * 500;
+      o.frequency.setValueAtTime(base, at);
+      o.frequency.exponentialRampToValueAtTime(base * 1.9, at + 0.28);
+      o.frequency.exponentialRampToValueAtTime(base * 1.5, at + 0.55);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(0.09, at + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.6);
+      o.connect(g).connect(out);
+      o.start(at);
+      o.stop(at + 0.65);
+    }
+
+    // fireworks: pops and crackle
+    for (const at of [1.4, 2.3, 3.1]) {
+      boom(f0 + at, 0.45, out);
+      for (let i = 0; i < 16; i++) {
+        const ct = f0 + at + 0.15 + Math.random() * 0.8;
+        const k = noise(ct, 0.06, out, 'highpass', 3500);
+        k.g.gain.setValueAtTime(0.0001, ct);
+        k.g.gain.exponentialRampToValueAtTime(0.18 + Math.random() * 0.2, ct + 0.004);
+        k.g.gain.exponentialRampToValueAtTime(0.0001, ct + 0.05);
+      }
+    }
+
+    // and party horns to finish
+    horn(f0 + 2.75, out);
+    horn(f0 + 3.25, out);
   } catch (e) {
     console.error(e);
   }
@@ -444,9 +900,9 @@ function drawTray(size, used, val, waiting, working) {
 
 // --------------------------------------------------------------- size sync --
 function reportSize() {
-  const el = S && S.settings.compact ? $('#compact') : $('#panel');
+  const el = $('#panel').hidden ? $('#compact') : $('#panel');
   if (!el || el.hidden) return;
-  const r = el.getBoundingClientRect();
+  const r = el.getBoundingClientRect(); // includes the zoom
   pulse.resize(r.width + 16, r.height + 16);
 }
 
@@ -505,6 +961,7 @@ sv.addEventListener('click', (e) => {
     return render();
   }
   if (e.target.closest('[data-quit]')) return pulse.quit();
+  if (e.target.closest('[data-launch]')) return startDemo();
   const test = e.target.closest('[data-test]');
   if (test) return pulse.test(test.dataset.test);
   onSettingsInput(e);
@@ -512,11 +969,66 @@ sv.addEventListener('click', (e) => {
 sv.addEventListener('change', onSettingsInput);
 sv.addEventListener('input', onSettingsInput);
 
+// Drag the widget by its header or the mini view. The main process moves the window while the
+// button is down (no native drag area, so double-clicks reach us everywhere).
+let dragFrom = null;
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !e.target.closest('.hdr, .compact') || e.target.closest('button, a, input, select')) return;
+  dragFrom = { x: e.screenX, y: e.screenY, moved: false, el: e.target };
+  e.target.setPointerCapture(e.pointerId);
+  pulse.drag(true);
+});
+document.addEventListener('pointermove', (e) => {
+  if (dragFrom && Math.abs(e.screenX - dragFrom.x) + Math.abs(e.screenY - dragFrom.y) > 3) dragFrom.moved = true;
+});
+const endDrag = () => {
+  const d = dragFrom;
+  if (!d) return;
+  dragFrom = null;
+  pulse.drag(false);
+  // a drag that ends where it started is a click; one that moved the widget isn't
+  if (d.moved) {
+    const swallow = (e) => e.stopPropagation();
+    addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => removeEventListener('click', swallow, { capture: true }), 300);
+  }
+};
+document.addEventListener('pointerup', endDrag);
+document.addEventListener('pointercancel', endDrag);
+document.addEventListener('lostpointercapture', endDrag);
+addEventListener('blur', endDrag);
+
+// double-click switches between the full and the mini view
+document.addEventListener('dblclick', (e) => {
+  if (e.target.closest('button, a, input, select, .lim, .row, .more, .settings, .state-card')) return;
+  pulse.toggleCompact();
+});
+$('#alo').addEventListener('click', pokeAlo);
+// Ctrl + wheel or Ctrl + plus/minus/0: bigger or smaller
+addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  stepSize(e.deltaY < 0 ? 1 : -1);
+}, { passive: false });
+addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  if (e.key === '=' || e.key === '+') stepSize(1);
+  else if (e.key === '-') stepSize(-1);
+  else if (e.key === '0') stepSize(0);
+  else return;
+  e.preventDefault();
+});
+
+Alo.mount($('#alo'));
+Fireworks.init($('#fx'));
+
 pulse.onState((st) => {
   S = st;
   render();
 });
 pulse.onSound((kind, volume) => playSound(kind, volume));
+pulse.onCelebrate((volume) => celebrate(volume));
+pulse.onSizeStep((dir) => stepSize(dir === 1 ? 1 : -1));
 pulse.onView((v) => {
   view = v === 'settings' ? 'settings' : 'main';
   if (S && S.settings.compact) pulse.setSetting('compact', false);
@@ -525,5 +1037,5 @@ pulse.onView((v) => {
 const ro = new ResizeObserver(() => reportSize());
 ro.observe($('#panel'));
 ro.observe($('#compact'));
-setInterval(tick, 1000);
+tickLoop();
 pulse.ready();

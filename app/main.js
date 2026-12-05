@@ -8,6 +8,7 @@ const { execFile } = require('child_process');
 const { fetchUsage } = require('./lib/usage');
 const { SessionMonitor } = require('./lib/sessions');
 const { History } = require('./lib/history');
+const { ResetWatch } = require('./lib/reset');
 
 const ICON_PNG = path.join(__dirname, 'assets', 'icon.png');
 const ICON_ICO = path.join(__dirname, 'assets', 'icon.ico');
@@ -39,6 +40,11 @@ const DEFAULTS = {
   opacity: 1,
   launchAtLogin: true, // an always-on widget: starts with the computer unless turned off in the tray menu
   showIdle: true,
+  showAlo: true, // ALO, our mascot, reacts to how much is left
+  bigCountdown: true, // when you're out: a big countdown to the reset, with a 10-to-0 launch at the end
+  celebrateReset: true, // a loud party (fanfare, fireworks, notification) the moment you can work again
+  compactSize: 1.25, // mini view zoom
+  panelSize: 1, // full view zoom
   muted: [],
   pinned: [],
 };
@@ -46,8 +52,10 @@ const SETTABLE = {
   compact: 'bool', showMode: ['left', 'used'], pollMinutes: [1, 2, 5, 10, 15], notifyDone: 'bool',
   doneMinSeconds: [0, 10, 30, 60, 180, 600], notifyWaiting: 'bool', notifyUsage: 'bool', sound: 'bool',
   volume: 'unit', remindMinutes: [0, 5, 10, 15, 30], alwaysOnTop: 'bool', opacity: 'opacity',
-  launchAtLogin: 'bool', showIdle: 'bool',
+  launchAtLogin: 'bool', showIdle: 'bool', showAlo: 'bool', bigCountdown: 'bool', celebrateReset: 'bool',
+  compactSize: [1, 1.25, 1.5, 2], panelSize: [1, 1.15, 1.3, 1.5],
 };
+const SIZES = { compactSize: [[1, 'Small'], [1.25, 'Medium'], [1.5, 'Large'], [2, 'Extra large']], panelSize: [[1, '100%'], [1.15, '115%'], [1.3, '130%'], [1.5, '150%']] };
 
 let settings = { ...DEFAULTS };
 let settingsFile;
@@ -156,6 +164,7 @@ function snapshot() {
     lastFetch: state.lastFetch,
     nextFetchAt: state.nextFetchAt,
     fetching: state.fetching,
+    outUntil: resetWatch.until, // out of Claude until then (0 = not out)
     sessions: monitor.list().map((s) => ({ ...s, muted: settings.muted.includes(s.id), pinned: settings.pinned.includes(s.id) })),
     settings: pub,
     hotkey: process.platform === 'darwin' ? 'Cmd+Option+U' : 'Ctrl+Alt+U',
@@ -180,6 +189,7 @@ async function pollUsage(reason) {
     history.add(u);
     state.projection = history.project(u);
     checkUsageAlerts(u);
+    resetWatch.update(u);
   } catch (e) {
     state.usageError = { code: e.code || 'ERROR', message: e.message, at: Date.now() };
     if (e.code === 'RATE_LIMIT') backoffMs = e.retryAfterMs || Math.min((backoffMs || 2 * 60e3) * 2, 30 * 60e3);
@@ -220,6 +230,21 @@ function checkUsageAlerts(u) {
     });
   }
   alertsPrimed = true;
+}
+
+// ------------------------------------------------- the limit has reset --
+const resetWatch = new ResetWatch((reason) => {
+  log('limit reset', reason);
+  party();
+  // the bars still show 100% until the next check; look again once Anthropic has caught up
+  if (reason === 'reset') setTimeout(() => pollUsage('after-reset'), 40e3);
+  push();
+});
+
+function party() {
+  if (!settings.celebrateReset) return;
+  if (win && !win.isDestroyed()) win.webContents.send('celebrate', settings.volume);
+  notify({ title: "🎉 You're back! Claude is ready", body: 'Your usage limit has reset. Time to get back to work.' });
 }
 
 // ---------------------------------------------------------- notifications --
@@ -374,16 +399,7 @@ function createWindow() {
   win.setMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.showInactive());
-  let moveTimer = null;
-  win.on('moved', () => {
-    clearTimeout(moveTimer);
-    moveTimer = setTimeout(() => {
-      if (!win || win.isDestroyed()) return;
-      const [px, py] = win.getPosition();
-      settings.position = { x: px, y: py };
-      saveSettings();
-    }, 400);
-  });
+  win.on('moved', savePosition);
   win.on('close', (e) => {
     if (!quitting) {
       e.preventDefault();
@@ -395,22 +411,75 @@ function createWindow() {
     const level = e.level ?? e.params?.level;
     if (level === 'error' || level === 'warning' || level >= 2) log('renderer', e.message ?? e.params?.message ?? '');
   });
+  // Ctrl + wheel: the page normally catches it and changes the widget's size setting; if the wheel
+  // reaches Electron instead, do the same here (never zoom the page itself: the window is sized to it)
+  win.webContents.on('zoom-changed', (_e, dir) => win.webContents.send('size-step', dir === 'in' ? 1 : -1));
   win.webContents.on('render-process-gone', (_e, d) => log('renderer gone', d && d.reason));
   tnet.guardWindow(win); // Help and "by Transformaiton" open in the browser; nothing else can navigate
 }
 
+let moveTimer = null;
+function savePosition() {
+  clearTimeout(moveTimer);
+  moveTimer = setTimeout(() => {
+    if (!win || win.isDestroyed()) return;
+    const [px, py] = win.getPosition();
+    settings.position = { x: px, y: py };
+    saveSettings();
+  }, 400);
+}
+
+// The widget moves itself instead of using a native drag area: Windows keeps a double-click on a
+// drag area for itself, and a double-click is how you switch views. While the button is down the
+// window follows the mouse.
+let drag = null;
+function dragStart() {
+  if (!win || win.isDestroyed()) return;
+  dragEnd();
+  const c = screen.getCursorScreenPoint();
+  const b = win.getBounds();
+  drag = { cx: c.x, cy: c.y, x: b.x, y: b.y, w: b.width, h: b.height, moved: false, until: Date.now() + 120e3 };
+  drag.timer = setInterval(() => {
+    if (!drag || !win || win.isDestroyed() || Date.now() > drag.until) return dragEnd();
+    const p = screen.getCursorScreenPoint();
+    const dx = p.x - drag.cx;
+    const dy = p.y - drag.cy;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+    drag.moved = true;
+    // setBounds with the size, not setPosition: on scaled displays setPosition slowly changes the size
+    win.setBounds({ x: drag.x + dx, y: drag.y + dy, width: drag.w, height: drag.h });
+  }, 16);
+}
+function dragEnd() {
+  if (!drag) return;
+  clearInterval(drag.timer);
+  const moved = drag.moved;
+  drag = null;
+  if (moved) savePosition();
+}
+
 function resizeTo(w, h) {
   if (!win || win.isDestroyed()) return;
-  const W = Math.max(120, Math.min(600, Math.ceil(w)));
+  const W = Math.max(120, Math.min(1000, Math.ceil(w))); // the mini view at XL with every badge is ~700
   const H = Math.max(40, Math.min(1200, Math.ceil(h)));
   const b = win.getBounds();
   if (b.width === W && b.height === H) return;
+  if (drag) {
+    // resized mid-drag: keep following the mouse at the new size
+    drag.w = W;
+    drag.h = H;
+    return win.setBounds({ x: b.x, y: b.y, width: W, height: H });
+  }
   const a = workAreaFor(b);
   const nb = { x: b.x, y: b.y, width: W, height: H };
   // grow toward the screen centre so a widget parked in a corner stays put
   if (b.x + b.width / 2 > a.x + a.width / 2) nb.x = b.x + b.width - W;
   if (b.y + b.height / 2 > a.y + a.height / 2) nb.y = b.y + b.height - H;
   win.setBounds(clampToScreen(nb));
+}
+
+function toggleCompact() {
+  setSetting('compact', !settings.compact);
 }
 
 function showWindow() {
@@ -433,13 +502,26 @@ function trayMenu() {
   return Menu.buildFromTemplate([
     { label: win && win.isVisible() ? 'Hide widget' : 'Show widget', accelerator: HOTKEY, click: toggleWindow },
     check('Compact view', 'compact'),
+    {
+      label: 'Size',
+      submenu: [
+        ...['compactSize', 'panelSize'].flatMap((key, i) => [
+          ...(i ? [{ type: 'separator' }] : []),
+          { label: key === 'compactSize' ? 'Mini view' : 'Full view', enabled: false },
+          ...SIZES[key].map(([v, label]) => ({ label, type: 'radio', checked: settings[key] === v, click: () => setSetting(key, v) })),
+        ]),
+      ],
+    },
     { label: 'Refresh usage now', click: () => pollUsage('manual') },
     { type: 'separator' },
     check('Sound alerts', 'sound'),
     check('Notify when a session finishes', 'notifyDone'),
     check('Notify when Claude needs you', 'notifyWaiting'),
     check('Usage limit warnings', 'notifyUsage'),
+    check('Big countdown when you run out', 'bigCountdown'),
+    check('Party when you can work again', 'celebrateReset'),
     { type: 'separator' },
+    check('Show ALO', 'showAlo'),
     check('Always on top', 'alwaysOnTop'),
     check(tnet.autostartLabel, 'launchAtLogin'),
     { label: 'Settings…', click: () => { showWindow(); win.webContents.send('view', 'settings'); } },
@@ -468,6 +550,7 @@ function updateTray() {
       lines.push(`${limitName(l)}: ${n}${l.resetsAt ? ` · ${fmtReset(l.resetsAt)}` : ''}`);
     }
   } else if (state.usageError) lines.push('Usage unavailable');
+  if (resetWatch.until) lines.unshift(`Out of Claude · back ${fmtReset(new Date(resetWatch.until).toISOString())}`);
   const ss = monitor.list();
   const working = ss.filter((s) => s.state === 'working').length;
   const waiting = ss.filter((s) => s.state === 'waiting').length;
@@ -496,6 +579,8 @@ function registerIpc() {
   ipcMain.on('toggle-mute', (_e, id) => toggleList('muted', id));
   ipcMain.on('toggle-pin', (_e, id) => toggleList('pinned', id));
   ipcMain.on('set-setting', (_e, k, v) => setSetting(String(k), v));
+  ipcMain.on('toggle-compact', toggleCompact);
+  ipcMain.on('drag', (_e, on) => (on ? dragStart() : dragEnd()));
   ipcMain.on('resize', (_e, w, h) => resizeTo(Number(w), Number(h)));
   ipcMain.on('hide', () => {
     if (win) win.hide();
@@ -532,6 +617,10 @@ function registerIpc() {
     } else if (kind === 'alert') {
       sound('alert');
       notify({ title: 'Session usage at 80%', body: 'This is what a usage-limit warning looks like.' });
+    } else if (kind === 'celebrate') {
+      // the end of the "Test the launch" countdown: the same party a real reset gets, even if it's switched off
+      if (win && !win.isDestroyed()) win.webContents.send('celebrate', settings.volume);
+      notify({ title: "🎉 You're back! Claude is ready", body: 'This is the party you get when your usage limit resets.' });
     }
   });
 }
@@ -547,7 +636,10 @@ if (tnet.uninstalling) {
   app.on('before-quit', () => {
     quitting = true;
   });
-  app.on('will-quit', () => globalShortcut.unregisterAll());
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
+    resetWatch.stop();
+  });
 
   app.whenReady().then(() => {
     loadSettings();
