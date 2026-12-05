@@ -1,8 +1,8 @@
 {
   "id": "tnet-tokentracker",
   "name": "TNet TokenTracker",
-  "version": "1.1.0",
-  "description": "Your Claude usage left and Claude Code session alerts, always on screen",
+  "version": "1.2.0",
+  "description": "Resumes your Claude Code jobs by itself when your usage limit resets, plus your Claude usage left and session alerts, always on screen",
   "repo": "transformaiton-ai/tnet-tokentracker",
   "help": "https://www.transformaiton.net/tools/tnet-tokentracker",
   "app": "app",
@@ -11,10 +11,10 @@
   "iconPng": "assets/icon.png",
   "afterInstall": [
     "TNet TokenTracker is open in the top-right corner of the screen, with its icon in the system tray (the menu bar on a Mac).",
-    "It shows how much of the Claude 5-hour and weekly limits is left, and plays a sound when a Claude Code session finishes or needs them.",
+    "Its biggest feature: every Claude Code session in the list has a \"Resume automatically\" checkbox. If a usage limit stops that job, ALO continues it by himself the moment the limit resets, even at night or days later for a weekly limit, as if they typed \"resume your work\". The computer has to stay on; the widget keeps it from going to sleep while a job waits.",
+    "It also shows how much of the Claude 5-hour and weekly limits is left, and plays a sound when a Claude Code session finishes or needs them.",
     "ALO, the Transformaiton robot, lives in the widget: the closer they get to their limit, the more desperately he needs the toilet. When they run out, it counts down to the reset in big numbers and throws a loud party the moment they can work again.",
-    "Click a session in the list to jump to it. The sliders button at the top opens the settings.",
-    "Double-click the widget to switch between the full view and the mini view. Ctrl + mouse wheel makes it bigger or smaller.",
+    "Click a session in the list to jump to it. Double-click the widget to switch between the full view and the mini view. The sliders button at the top opens the settings.",
     "It opens by itself when they sign in to the computer. To stop that, right-click the tray icon and untick the start option.",
     "Help: https://www.transformaiton.net/tools/tnet-tokentracker"
   ]

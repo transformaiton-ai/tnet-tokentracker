@@ -78,6 +78,7 @@ const SVG = {
   bell: '<svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
   bellOff: '<svg viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.6 1 6"/><path d="M17 17H3s3-2 3-9c0-.7.1-1.4.4-2"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
 };
 
 // ----------------------------------------------------------- out of Claude --
@@ -120,7 +121,11 @@ function banner(now) {
   if (ph === 'zero') return { cls: 'launch', h: 'Lift off! 🚀', t: '0', s: 'Claude is back!', c: '0', ch: 'Lift off!' };
   if (ph === 'liftoff') return { cls: 'liftoff', h: 'Lift off!', t: '🚀', s: 'Claude is back', c: '🚀' };
   if (ph === 'launch') return { cls: 'launch', h: 'Launching in', t: String(Math.ceil((until - now) / 1000)), s: 'Claude is coming back. Get ready!', c: String(Math.ceil((until - now) / 1000)), ch: 'Launch in' };
-  if (ph === 'out' && bigOn()) return { cls: '', h: `Out of Claude · ${whichLimit()}`, t: fmtCountdown(until - now), s: `Back ${fmtWhen(until)}`, c: fmtCountdown(until - now), ch: 'Claude back in' };
+  if (ph === 'out' && bigOn()) {
+    const n = demoUntil ? 0 : resumeCount();
+    const s = `Back ${fmtWhen(until)}${n ? ` · ALO resumes ${n === 1 ? 'your job' : `${n} jobs`} then` : ''}`;
+    return { cls: '', h: `Out of Claude · ${whichLimit()}`, t: fmtCountdown(until - now), s, c: fmtCountdown(until - now), ch: 'Claude back in' };
+  }
   return null;
 }
 
@@ -359,7 +364,7 @@ function renderPace() {
 }
 
 function sortSessions(list) {
-  const score = (s) => (s.pinned ? 0 : 10) + (s.state === 'waiting' ? 0 : s.state === 'working' ? 1 : s.unseen ? 2 : 3);
+  const score = (s) => (s.pinned ? 0 : 10) + (s.state === 'waiting' ? 0 : s.state === 'working' ? 1 : s.unseen || s.limit ? 2 : 3);
   return list.slice().sort((a, b) => score(a) - score(b)
     || (a.state === 'working' ? (a.turnStart || 0) - (b.turnStart || 0) : (b.doneAt || 0) - (a.doneAt || 0)));
 }
@@ -372,13 +377,51 @@ function activityHtml(s) {
     return `<span class="act">${esc(a.label)}${a.detail ? `<span class="det"> · ${esc(a.detail)}</span>` : ''}</span>`;
   }
   if (s.state === 'waiting') return `<span class="act">${esc(s.waitingLabel || 'Needs your input')}</span>`;
+  if (s.limit && s.resumed) return '<span class="act ok">ALO resumed it</span> · in the background';
+  if (s.limit) return `<span class="act">Stopped by the limit</span>${s.limit.resetsAt ? ` · resets ${esc(fmtReset(s.limit.resetsAt))}` : ''}`;
   const head = s.unseen === 'done' ? 'Finished' : 'Idle';
   return `<span class="act">${head}</span>${s.lastText ? ` · ${esc(s.lastText)}` : ''}`;
+}
+
+// ------------------------------------------------------ resume automatically --
+const resumeCount = () => (S && S.resume ? S.resume.pending.length : 0);
+const pendingOf = (id) => (S && S.resume ? S.resume.pending.find((p) => p.id === id) : null);
+
+/** The "Resume automatically" checkbox under a session. */
+function resumeHtml(s, forceOn) {
+  const all = !!(S.resume && S.resume.all);
+  const on = !!(forceOn || s.armed || all);
+  const p = pendingOf(s.id);
+  let extra = '';
+  if (p && on) extra = p.at ? ` · ${fmtWhen(p.at)}` : ' · when the limit resets';
+  else if (s.limit && !s.resumed) extra = ' when the limit resets';
+  const cls = ['ar', on ? 'on' : '', s.limit && !s.resumed && !on ? 'nudge' : '', p && on ? 'wait' : ''].filter(Boolean).join(' ');
+  const tip = all && !s.armed
+    ? 'On for every session (Settings › Resume automatically)'
+    : on
+      ? 'If a usage limit stops this session, ALO continues it by himself when the limit resets. Click to turn off.'
+      : 'Tick it: if a usage limit stops this session, ALO continues it by himself the moment the limit resets, even while you sleep.';
+  const by = s.jobId && S.resume && S.resume.recent.some((r) => r.ok && r.jobId === s.jobId) ? '<span class="by-alo" title="ALO resumed this session in the background. Click the row to watch it.">▶ resumed by ALO</span>' : '';
+  return `<div class="r3"><button class="${cls}" data-act="resume" role="checkbox" aria-checked="${on}" title="${esc(tip)}"><span class="box">${on ? SVG.check : ''}</span>Resume automatically<span class="ar-w">${esc(extra)}</span></button>${by}</div>`;
+}
+
+/** A ticked session whose window is closed: it still gets resumed. */
+function parkedHtml(p) {
+  const s = { id: p.id, armed: true, limit: true };
+  return `<div class="row parked" data-id="${esc(p.id)}" title="${esc(`${p.name}\n${p.limit || ''}\nIts window is closed. ALO resumes it in the background.`)}">
+    <span class="dot"></span>
+    <div class="rt">
+      <div class="r1"><span class="nm">${esc(p.name || 'Claude Code')}</span><span class="tag">closed</span></div>
+      <div class="r2"><span class="fd">${esc(p.folder || '')} · </span><span class="act">Stopped by the limit</span></div>
+      ${resumeHtml(s, true)}
+    </div>
+  </div>`;
 }
 
 function rowHtml(s) {
   const cls = ['row', `st-${s.state || 'idle'}`];
   if (s.unseen) cls.push(`unseen-${s.unseen}`);
+  if (s.limit && !s.resumed) cls.push('limited');
   const icon = APP_ICONS[s.app] || '';
   const tip = [s.name, s.cwd, s.lastPrompt ? `Last prompt: ${s.lastPrompt}` : '', s.lastTurnMs ? `Last turn took ${fmtElapsed(s.lastTurnMs)}` : '']
     .filter(Boolean).join('\n');
@@ -387,6 +430,7 @@ function rowHtml(s) {
     <div class="rt">
       <div class="r1"><span class="nm">${esc(s.name)}</span>${icon ? `<span title="${esc(s.app)}">${icon}</span>` : `<span class="tag">${esc(s.app)}</span>`}${s.muted ? `<span title="Alerts muted">${SVG.bellOff.replace('<svg ', '<svg class="ico" ')}</span>` : ''}<span class="tm" data-tm></span></div>
       <div class="r2"><span class="fd">${esc(s.folder)} · </span>${activityHtml(s)}</div>
+      ${resumeHtml(s)}
     </div>
     <div class="ra">
       <button class="mini-b${s.pinned ? ' on' : ''}" data-act="pin" title="${s.pinned ? 'Unpin' : 'Pin to top'}">${SVG.pin}</button>
@@ -405,6 +449,7 @@ function renderSessions() {
   if (waiting) parts.push(`<span class="c-wait">${waiting} need${waiting > 1 ? '' : 's'} you</span>`);
   if (working) parts.push(`<span class="c-work">${working} working</span>`);
   if (done) parts.push(`<span class="c-done">${done} done</span>`);
+  if (resumeCount()) parts.push(`<span class="c-res" title="ALO resumes these when your limit resets">${resumeCount()} to resume</span>`);
   if (!parts.length && all.length) parts.push(`${all.length} idle`);
   $('#counts').innerHTML = parts.join(' · ');
 
@@ -414,8 +459,9 @@ function renderSessions() {
     rows = all.filter((s) => s.state !== 'idle' || s.unseen || s.pinned);
     hidden = all.length - rows.length;
   }
-  let html = rows.map(rowHtml).join('');
-  if (!all.length) html = '<div class="empty">No Claude Code sessions running.<br>Start one in the desktop app, VS Code or a terminal.</div>';
+  const parked = S.resume ? S.resume.pending.filter((p) => !p.open) : [];
+  let html = rows.map(rowHtml).join('') + parked.map(parkedHtml).join('');
+  if (!all.length && !parked.length) html = '<div class="empty">No Claude Code sessions running.<br>Start one in the desktop app, VS Code or a terminal.</div>';
   else if (!rows.length && hidden) html = `<div class="empty">All quiet. ${hidden} idle session${hidden > 1 ? 's' : ''}.</div>`;
   if (hidden) html += `<div class="more" data-more>Show ${hidden} idle session${hidden > 1 ? 's' : ''}</div>`;
   else if (showAllIdle && !S.settings.showIdle) html += '<div class="more" data-more>Hide idle sessions</div>';
@@ -510,6 +556,11 @@ const SIZE_OPTS = {
   panelSize: [[1, '100%'], [1.15, '115%'], [1.3, '130%'], [1.5, '150%']],
 };
 const SETTINGS_UI = [
+  { h: 'Resume automatically' },
+  { type: 'note', text: 'Tick “Resume automatically” on a session. If a usage limit stops it, ALO continues it the moment the limit resets, even at night or days later, as if you typed “resume your work” yourself.' },
+  { k: 'resumeAll', label: 'Do it for every session', type: 'tog' },
+  { k: 'keepAwake', label: 'Keep the computer awake while a job waits', type: 'tog' },
+  { type: 'claude' },
   { h: 'Usage' },
   { k: 'showMode', label: 'Big number shows', type: 'seg', opts: [['left', '% left'], ['used', '% used']] },
   { k: 'pollMinutes', label: 'Check usage every', type: 'sel', opts: [[1, '1 min'], [2, '2 min'], [5, '5 min'], [10, '10 min'], [15, '15 min']] },
@@ -563,6 +614,10 @@ function renderSettings() {
     }
     if (it.type === 'launch') {
       html += '<div class="tests"><button class="btn" data-launch>Test the launch and party (13 sec)</button></div>';
+      continue;
+    }
+    if (it.type === 'claude') {
+      if (S.resume && S.resume.claude === false) html += '<p class="s-note warn" style="margin:2px 0 6px">The claude command was not found on this computer, so sessions can\'t be resumed yet. Install Claude Code for the terminal from code.claude.com.</p>';
       continue;
     }
     if (it.type === 'note') {
@@ -932,11 +987,19 @@ $('#list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-act]');
   if (btn) {
     e.stopPropagation();
+    if (btn.dataset.act === 'resume') {
+      if (S.resume && S.resume.all && !btn.closest('.parked') && !(S.sessions.find((x) => x.id === id) || {}).armed) {
+        view = 'settings'; // on for every session: the switch for that is in Settings
+        return render();
+      }
+      pulse.toggleResume(id);
+    }
     if (btn.dataset.act === 'pin') pulse.togglePin(id);
     if (btn.dataset.act === 'mute') pulse.toggleMute(id);
     if (btn.dataset.act === 'folder') pulse.openFolder(id);
     return;
   }
+  if (row.classList.contains('parked')) return;
   pulse.openSession(id);
 });
 $('#list').addEventListener('keydown', (e) => {
@@ -1028,6 +1091,13 @@ pulse.onState((st) => {
 });
 pulse.onSound((kind, volume) => playSound(kind, volume));
 pulse.onCelebrate((volume) => celebrate(volume));
+pulse.onResumed(() => {
+  if (!S || !S.settings.showAlo) return;
+  Alo.hop();
+  Alo.flash('joy', 1600);
+  say = { text: 'Back to work!', until: Date.now() + 5000 };
+  updateAlo(Date.now());
+});
 pulse.onSizeStep((dir) => stepSize(dir === 1 ? 1 : -1));
 pulse.onView((v) => {
   view = v === 'settings' ? 'settings' : 'main';

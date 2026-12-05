@@ -95,7 +95,7 @@ async function fetchUsage(fetchImpl = fetch) {
         Authorization: `Bearer ${login.accessToken}`,
         'anthropic-beta': 'oauth-2025-04-20',
         Accept: 'application/json',
-        'User-Agent': 'TNet-TokenTracker/1.1 (desktop usage widget)',
+        'User-Agent': 'TNet-TokenTracker/1.2 (desktop usage widget)',
       },
       signal: ctrl.signal,
     });

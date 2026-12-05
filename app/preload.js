@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('pulse', {
   ack: (id) => ipcRenderer.send('ack', id),
   toggleMute: (id) => ipcRenderer.send('toggle-mute', id),
   togglePin: (id) => ipcRenderer.send('toggle-pin', id),
+  toggleResume: (id) => ipcRenderer.send('toggle-resume', id),
+  onResumed: (cb) => ipcRenderer.on('resumed', (_e, r) => cb(r)),
   setSetting: (key, value) => ipcRenderer.send('set-setting', key, value),
   toggleCompact: () => ipcRenderer.send('toggle-compact'),
   drag: (on) => ipcRenderer.send('drag', !!on),

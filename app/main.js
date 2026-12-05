@@ -1,12 +1,13 @@
 'use strict';
 const {
-  app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, screen, shell, net, powerMonitor, globalShortcut,
+  app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, screen, shell, net, powerMonitor, powerSaveBlocker, globalShortcut,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { fetchUsage } = require('./lib/usage');
-const { SessionMonitor } = require('./lib/sessions');
+const { SessionMonitor, transcriptEnd } = require('./lib/sessions');
+const resume = require('./lib/resume');
 const { History } = require('./lib/history');
 const { ResetWatch } = require('./lib/reset');
 
@@ -45,6 +46,12 @@ const DEFAULTS = {
   celebrateReset: true, // a loud party (fanfare, fireworks, notification) the moment you can work again
   compactSize: 1.25, // mini view zoom
   panelSize: 1, // full view zoom
+  autoResume: [], // sessions ticked "Resume automatically": { id, cwd, name, folder, app, transcript, armedAt }
+  resumeAll: false, // resume every session a limit stops, ticked or not
+  keepAwake: true, // keep the computer from sleeping while a job waits to be resumed
+  resumeTried: [], // limit stops already resumed (their transcript entry ids), so a restart never repeats one
+  resumeTimes: {}, // session id -> when it was resumed (at most a few a day)
+  armJobs: [], // background copies to tick as soon as they show up
   muted: [],
   pinned: [],
 };
@@ -53,7 +60,7 @@ const SETTABLE = {
   doneMinSeconds: [0, 10, 30, 60, 180, 600], notifyWaiting: 'bool', notifyUsage: 'bool', sound: 'bool',
   volume: 'unit', remindMinutes: [0, 5, 10, 15, 30], alwaysOnTop: 'bool', opacity: 'opacity',
   launchAtLogin: 'bool', showIdle: 'bool', showAlo: 'bool', bigCountdown: 'bool', celebrateReset: 'bool',
-  compactSize: [1, 1.25, 1.5, 2], panelSize: [1, 1.15, 1.3, 1.5],
+  compactSize: [1, 1.25, 1.5, 2], panelSize: [1, 1.15, 1.3, 1.5], resumeAll: 'bool', keepAwake: 'bool',
 };
 const SIZES = { compactSize: [[1, 'Small'], [1.25, 'Medium'], [1.5, 'Large'], [2, 'Extra large']], panelSize: [[1, '100%'], [1.15, '115%'], [1.3, '130%'], [1.5, '150%']] };
 
@@ -71,6 +78,11 @@ function loadSettings() {
   }
   if (!Array.isArray(settings.muted)) settings.muted = [];
   if (!Array.isArray(settings.pinned)) settings.pinned = [];
+  if (!Array.isArray(settings.autoResume)) settings.autoResume = [];
+  settings.autoResume = settings.autoResume.filter((e) => e && typeof e.id === 'string' && /^[0-9a-f-]{8,}$/i.test(e.id));
+  if (!Array.isArray(settings.resumeTried)) settings.resumeTried = [];
+  if (!settings.resumeTimes || typeof settings.resumeTimes !== 'object') settings.resumeTimes = {};
+  if (!Array.isArray(settings.armJobs)) settings.armJobs = [];
 }
 
 function saveSettings() {
@@ -103,6 +115,7 @@ function setSetting(key, value) {
   if (key === 'opacity' && win) win.setOpacity(v);
   if (key === 'launchAtLogin') tnet.setAutostart(v);
   if (key === 'pollMinutes') scheduleUsage();
+  if (key === 'resumeAll' || key === 'keepAwake') resumeCheck('setting');
   push();
 }
 
@@ -165,7 +178,11 @@ function snapshot() {
     nextFetchAt: state.nextFetchAt,
     fetching: state.fetching,
     outUntil: resetWatch.until, // out of Claude until then (0 = not out)
-    sessions: monitor.list().map((s) => ({ ...s, muted: settings.muted.includes(s.id), pinned: settings.pinned.includes(s.id) })),
+    sessions: monitor.list().map((s) => ({
+      ...s, transcript: undefined, muted: settings.muted.includes(s.id), pinned: settings.pinned.includes(s.id), armed: isArmed(s.id),
+      resumed: !!(s.limit && settings.resumeTried.includes(s.limit.uuid)), // ALO already resumed this stop
+    })),
+    resume: { pending: resumeState.pending, recent: resumeState.recent.slice(0, 6), claude: resumeState.claude, all: settings.resumeAll },
     settings: pub,
     hotkey: process.platform === 'darwin' ? 'Cmd+Option+U' : 'Ctrl+Alt+U',
   };
@@ -190,6 +207,7 @@ async function pollUsage(reason) {
     state.projection = history.project(u);
     checkUsageAlerts(u);
     resetWatch.update(u);
+    state.usageOkAt = Date.now();
   } catch (e) {
     state.usageError = { code: e.code || 'ERROR', message: e.message, at: Date.now() };
     if (e.code === 'RATE_LIMIT') backoffMs = e.retryAfterMs || Math.min((backoffMs || 2 * 60e3) * 2, 30 * 60e3);
@@ -199,6 +217,7 @@ async function pollUsage(reason) {
     state.lastFetch = Date.now();
     scheduleUsage();
     push();
+    resumeCheck('usage');
   }
 }
 
@@ -241,6 +260,155 @@ const resetWatch = new ResetWatch((reason) => {
   push();
 });
 
+// ------------------------------------------------ resume automatically --
+// A session ticked "Resume automatically" that a usage limit stopped is continued once the limit
+// has reset, with `claude --bg --resume <id> "Resume your work…"` (see lib/resume.js).
+const resumeState = { pending: [], recent: [], claude: null, busy: false, failedAt: new Map() };
+let awakeId = null;
+
+const isArmed = (id) => settings.autoResume.some((e) => e.id === id);
+const entryOf = (s) => ({ id: s.id, cwd: s.cwd, name: s.name, folder: s.folder, app: s.app, transcript: s.transcript || null, armedAt: Date.now() });
+
+function toggleResume(id) {
+  const i = settings.autoResume.findIndex((e) => e.id === id);
+  if (i >= 0) settings.autoResume.splice(i, 1);
+  else {
+    const s = monitor.get(id);
+    if (!s) return;
+    settings.autoResume.push(entryOf(s));
+    if (settings.autoResume.length > 100) settings.autoResume.splice(0, settings.autoResume.length - 100);
+  }
+  saveSettings();
+  push();
+  resumeCheck('tick');
+}
+
+function keepAwake(on) {
+  on = on && settings.keepAwake;
+  if (on && awakeId === null) {
+    awakeId = powerSaveBlocker.start('prevent-app-suspension');
+    log('keep awake: on');
+  } else if (!on && awakeId !== null) {
+    powerSaveBlocker.stop(awakeId);
+    awakeId = null;
+    log('keep awake: off');
+  }
+}
+
+async function resumeCheck(reason) {
+  if (resumeState.busy || !history) return;
+  resumeState.busy = true;
+  try {
+    await resumeCheckNow(reason);
+  } catch (e) {
+    log('resume check', e.message);
+  } finally {
+    resumeState.busy = false;
+  }
+}
+
+async function resumeCheckNow() {
+  const now = Date.now();
+  const live = new Map(monitor.list().map((s) => [s.id, s]));
+  let changed = false;
+
+  // a background copy we started: tick it too, so it carries on if it hits a limit again
+  for (const s of live.values()) {
+    const j = s.jobId ? settings.armJobs.indexOf(s.jobId) : -1;
+    if (j >= 0) {
+      settings.armJobs.splice(j, 1);
+      if (!isArmed(s.id)) settings.autoResume.push(entryOf(s));
+      changed = true;
+    }
+  }
+
+  const cands = [];
+  for (const e of settings.autoResume.slice()) {
+    const s = live.get(e.id);
+    if (s) {
+      if (s.transcript && e.transcript !== s.transcript) changed = true;
+      Object.assign(e, { cwd: s.cwd || e.cwd, name: s.name, folder: s.folder, app: s.app, transcript: s.transcript || e.transcript });
+      if (s.state === 'idle' && s.limit) cands.push({ e, limit: s.limit, open: true });
+      continue;
+    }
+    // the window is closed: read how the conversation ends
+    let limit = null;
+    try {
+      if (e.transcript) limit = (await transcriptEnd(e.transcript)).limit;
+    } catch {}
+    if (limit && !settings.resumeTried.includes(limit.uuid)) cands.push({ e, limit, open: false });
+    else if (now - (e.armedAt || 0) > 10 * 60e3) {
+      // closed, and nothing left to resume (it finished, or ALO already resumed it)
+      settings.autoResume.splice(settings.autoResume.indexOf(e), 1);
+      changed = true;
+    }
+  }
+  if (settings.resumeAll) {
+    for (const s of live.values()) if (s.state === 'idle' && s.limit && !isArmed(s.id)) cands.push({ e: entryOf(s), limit: s.limit, open: true });
+  }
+
+  const tried = new Set(settings.resumeTried);
+  const usageFailing = !!state.usageError;
+  const pending = [];
+  for (const c of cands) {
+    const w = resume.whenDue(c.limit, {
+      now, blockedUntil: resetWatch.until || 0, usageAt: state.usageOkAt || 0, usageFailing, tried, recent: settings.resumeTimes[c.e.id] || [],
+    });
+    const failed = resumeState.failedAt.get(c.limit.uuid);
+    if (w.due && failed && now - failed < resume.RETRY_MS) w.due = false;
+    if (w.due) {
+      await resumeOne(c);
+      changed = true;
+    } else if (w.why !== 'already resumed' && w.why !== 'resumed too often today') {
+      pending.push({ id: c.e.id, name: c.e.name, folder: c.e.folder, app: c.e.app, open: c.open, at: w.at || 0, limit: c.limit.text, kind: c.limit.type });
+      if (w.why === 'waiting for fresh usage' && now - (state.lastFetch || 0) > 45e3) pollUsage('resume');
+    }
+  }
+  pending.sort((a, b) => (a.at || 9e15) - (b.at || 9e15));
+  if (JSON.stringify(pending) !== JSON.stringify(resumeState.pending)) changed = true;
+  resumeState.pending = pending;
+  keepAwake(pending.length > 0);
+  if (changed) {
+    saveSettings();
+    push();
+  }
+}
+
+async function resumeOne({ e, limit, open }) {
+  const now = Date.now();
+  settings.resumeTried.push(limit.uuid);
+  if (settings.resumeTried.length > 300) settings.resumeTried.splice(0, settings.resumeTried.length - 300);
+  settings.resumeTimes[e.id] = [...(settings.resumeTimes[e.id] || []).filter((t) => now - t < 24 * 3600e3), now];
+  saveSettings();
+  log('resume', e.id.slice(0, 8), open ? 'open' : 'closed', limit.type || '');
+  const r = await resume.resumeInBackground({ id: e.id, cwd: e.cwd });
+  log('resume result', r.ok ? 'ok' : r.error, r.jobId || '', r.copy ? 'copy' : '', r.ok ? '' : (r.output || '').replace(/\s+/g, ' ').slice(-300));
+  const rec = { id: e.id, name: e.name, folder: e.folder, at: now, ok: r.ok, jobId: r.jobId || null, copy: !!r.copy, error: r.ok ? null : r.error };
+  resumeState.recent.unshift(rec);
+  resumeState.recent.length = Math.min(resumeState.recent.length, 20);
+  if (r.ok) {
+    if (r.copy && r.jobId) settings.armJobs.push(r.jobId);
+    sound('done');
+    if (win && !win.isDestroyed()) win.webContents.send('resumed', rec);
+    notify({
+      title: `▶ Resumed: ${e.name}`,
+      body: `ALO restarted it ${r.copy ? 'in a background copy (its window was still open)' : 'in the background'} · ${e.folder}\nClick to watch it work.`,
+      jobId: r.jobId,
+      cwd: e.cwd,
+    });
+  } else {
+    if (r.error === 'NO_CLAUDE') resume.forgetClaude();
+    if (['TIMEOUT', 'FAILED', 'SPAWN'].includes(r.error)) {
+      // maybe a hiccup: try this stop again in a while (at most a few times a day)
+      settings.resumeTried = settings.resumeTried.filter((u) => u !== limit.uuid);
+      resumeState.failedAt.set(limit.uuid, now);
+    }
+    sound('alert');
+    notify({ title: `Couldn't resume ${e.name}`, body: resume.ERRORS[r.error] || r.error, sticky: true });
+  }
+  saveSettings();
+}
+
 function party() {
   if (!settings.celebrateReset) return;
   if (win && !win.isDestroyed()) win.webContents.send('celebrate', settings.volume);
@@ -249,11 +417,11 @@ function party() {
 
 // ---------------------------------------------------------- notifications --
 const liveNotes = new Set();
-function notify({ title, body, sessionId, sticky }) {
+function notify({ title, body, sessionId, sticky, jobId, cwd }) {
   if (!Notification.isSupported()) return;
   try {
     const n = new Notification({ title, body, icon: ICON_PNG, silent: true, timeoutType: sticky ? 'never' : 'default' });
-    n.on('click', () => (sessionId ? openSession(sessionId) : showWindow()));
+    n.on('click', () => (jobId ? resume.attachInTerminal(jobId, cwd) : sessionId ? openSession(sessionId) : showWindow()));
     n.on('close', () => liveNotes.delete(n));
     liveNotes.add(n);
     n.show();
@@ -338,6 +506,13 @@ function openSession(id) {
   const s = monitor.get(id);
   if (!s) return showWindow();
   monitor.ack(id);
+  if (s.jobId) {
+    // a background session (for example one ALO resumed): open it in a terminal
+    resume.attachInTerminal(s.jobId, s.cwd).then((ok) => {
+      if (!ok) openFolder(id);
+    });
+    return;
+  }
   if (s.entrypoint === 'claude-desktop' && s.hostSessionId && /^local_[\w-]+$/.test(s.hostSessionId)) {
     shell.openExternal(`claude://code/needs-input?session=${encodeURIComponent(s.hostSessionId)}`).catch(() => openFolder(id));
     return;
@@ -520,6 +695,8 @@ function trayMenu() {
     check('Usage limit warnings', 'notifyUsage'),
     check('Big countdown when you run out', 'bigCountdown'),
     check('Party when you can work again', 'celebrateReset'),
+    check('Resume every session a limit stops', 'resumeAll'),
+    check('Keep the computer awake while a job waits', 'keepAwake'),
     { type: 'separator' },
     check('Show ALO', 'showAlo'),
     check('Always on top', 'alwaysOnTop'),
@@ -551,6 +728,7 @@ function updateTray() {
     }
   } else if (state.usageError) lines.push('Usage unavailable');
   if (resetWatch.until) lines.unshift(`Out of Claude · back ${fmtReset(new Date(resetWatch.until).toISOString())}`);
+  if (resumeState.pending.length) lines.push(`${resumeState.pending.length} to resume automatically`);
   const ss = monitor.list();
   const working = ss.filter((s) => s.state === 'working').length;
   const waiting = ss.filter((s) => s.state === 'waiting').length;
@@ -578,6 +756,11 @@ function registerIpc() {
   };
   ipcMain.on('toggle-mute', (_e, id) => toggleList('muted', id));
   ipcMain.on('toggle-pin', (_e, id) => toggleList('pinned', id));
+  ipcMain.on('toggle-resume', (_e, id) => toggleResume(String(id)));
+  ipcMain.on('open-resumed', (_e, jobId) => {
+    const r = resumeState.recent.find((x) => x.jobId === String(jobId));
+    if (r) resume.attachInTerminal(r.jobId, (settings.autoResume.find((e) => e.id === r.id) || {}).cwd);
+  });
   ipcMain.on('set-setting', (_e, k, v) => setSetting(String(k), v));
   ipcMain.on('toggle-compact', toggleCompact);
   ipcMain.on('drag', (_e, on) => (on ? dragStart() : dragEnd()));
@@ -639,6 +822,7 @@ if (tnet.uninstalling) {
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
     resetWatch.stop();
+    keepAwake(false);
   });
 
   app.whenReady().then(() => {
@@ -653,8 +837,16 @@ if (tnet.uninstalling) {
     monitor.start(1500);
     pollUsage('startup');
     setInterval(remindTick, 30e3);
+    setInterval(() => resumeCheck('timer'), 20e3);
+    setTimeout(() => resumeCheck('startup'), 5000);
+    resume.findClaude().then((p) => {
+      resumeState.claude = !!p;
+      log('claude command', p ? 'found' : 'not found');
+      push();
+    });
     setInterval(push, 30e3);
     powerMonitor.on('resume', () => setTimeout(() => pollUsage('resume'), 8000));
+    monitor.on('done', () => setTimeout(() => resumeCheck('done'), 4000));
     screen.on('display-removed', () => {
       if (win && !validPosition({ x: win.getBounds().x, y: win.getBounds().y })) {
         const a = screen.getPrimaryDisplay().workArea;

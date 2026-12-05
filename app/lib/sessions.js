@@ -140,9 +140,11 @@ function parseTail(text) {
     }
     if (msg && lastText !== undefined && lastPrompt !== undefined) break;
   }
-  const d = { kind: 'unknown', tool: null, label: null, detail: null, question: null, lastText: lastText || null, lastPrompt: lastPrompt ? clip(lastPrompt, 140) : null, ts: null };
+  const d = { kind: 'unknown', tool: null, label: null, detail: null, question: null, lastText: lastText || null, lastPrompt: lastPrompt ? clip(lastPrompt, 140) : null, ts: null, limit: null };
   if (!msg) return d;
   d.ts = Date.parse(msg.timestamp) || null;
+  d.limit = limitStop(msg);
+  if (d.limit) d.lastText = d.limit.text;
   const content = msg.message.content;
   const blocks = Array.isArray(content) ? content : [{ type: 'text', text: String(content || '') }];
   if (msg.type === 'assistant') {
@@ -165,6 +167,26 @@ function parseTail(text) {
     d.label = 'Thinking';
   }
   return d;
+}
+
+// The turn ended because a usage limit was hit: Claude Code writes a stand-in assistant
+// message ("You've hit your 5-hour limit · resets 4am") with the limit's reset time.
+function limitStop(o) {
+  if (!o || o.type !== 'assistant' || !o.isApiErrorMessage || o.error !== 'rate_limit') return null;
+  const info = (o.apiErrorParams && o.apiErrorParams.rate_limit_info) || o.quotaLimits || {};
+  const at = Number(info.resetsAt) > 0 ? Number(info.resetsAt) * 1000 : 0;
+  return {
+    uuid: String(o.uuid || o.timestamp || ''),
+    hitAt: Date.parse(o.timestamp) || 0,
+    resetsAt: at,
+    type: String(info.rateLimitType || ''),
+    text: clip(textOf(o), 120) || 'Usage limit reached',
+  };
+}
+
+/** How a transcript ends right now (for sessions that are no longer open). */
+async function transcriptEnd(file) {
+  return parseTail(await readTail(file, TAIL_BYTES));
 }
 
 // A user entry that starts a turn (typed prompt), not a tool result.
@@ -407,6 +429,9 @@ class SessionMonitor extends EventEmitter {
         lastText: d.lastText || null,
         lastPrompt: d.lastPrompt || null,
         unseen: t.unseen || null,
+        limit: t.stable === 'idle' ? d.limit || null : null, // stopped by a usage limit
+        transcript: t.tFile || null,
+        jobId: o.jobId && /^[\w-]+$/.test(o.jobId) ? o.jobId : null, // a background session (`claude attach <jobId>`)
       });
     }
 
@@ -569,4 +594,4 @@ class SessionMonitor extends EventEmitter {
   }
 }
 
-module.exports = { SessionMonitor, parseTail, toolLabel };
+module.exports = { SessionMonitor, parseTail, toolLabel, transcriptEnd, limitStop };

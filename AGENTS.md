@@ -7,12 +7,13 @@ Do every step yourself. Never ask the user to type a command. Don't ask question
 ## What you are installing
 
 TNet TokenTracker is a free, open-source (MIT) desktop widget from [Transformaiton.net](https://www.transformaiton.net/tools/tnet-tokentracker). It shows:
+- every Claude Code session on the computer, each with a **Resume automatically** checkbox: if a usage limit stops that job, the widget continues it by itself the moment the limit resets (with Claude Code's own `claude --bg --resume <session> "Resume your work…"`), even overnight or days later for a weekly limit
 - how much of the user's Claude plan is left: the 5-hour session limit and the weekly limit
-- every Claude Code session on the computer, and whether it is working, needs them, or is done
+- whether each session is working, needs them, or is done
 
 It plays a sound and shows a notification when a session finishes or needs their input. When a limit is used up, it shows a big countdown to the reset and plays a loud party sound the moment they can work again. ALO, the Transformaiton robot, lives in the widget and reacts to how much is left.
 
-It runs on the user's own computer with their own Claude Code login. Its only network request is the usage check to `api.anthropic.com`, the same check Claude Code's `/usage` makes. No analytics, no tracking, no accounts.
+It runs on the user's own computer with their own Claude Code login. Its only network request is the usage check to `api.anthropic.com`, the same check Claude Code's `/usage` makes. To resume a session it runs the user's own `claude` command; it needs Claude Code for the terminal (the `claude` command) for that. No analytics, no tracking, no accounts.
 
 ## Steps
 
@@ -33,7 +34,7 @@ It runs on the user's own computer with their own Claude Code login. Its only ne
 
    It needs no admin rights, and it is safe to run again.
 
-3. **Check the output.** It ends with "TNet TokenTracker 1.1.0 is installed." and "TNet TokenTracker is running." If it says the app did not start, ask the user to double-click **TNet TokenTracker** on their Desktop.
+3. **Check the output.** It ends with "TNet TokenTracker 1.2.0 is installed." and "TNet TokenTracker is running." If it says the app did not start, ask the user to double-click **TNet TokenTracker** on their Desktop.
 
 4. **Tell the user** what the installer printed under "Tell the user:". Keep it short and in your own words.
 
