@@ -858,3 +858,5 @@ if (tnet.uninstalling) {
     } catch {}
   });
 }
+
+require('./updater.cjs').install(() => win, () => resumeState.busy)

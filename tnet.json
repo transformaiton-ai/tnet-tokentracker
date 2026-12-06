@@ -1,7 +1,7 @@
 {
   "id": "tnet-tokentracker",
   "name": "TNet TokenTracker",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Resumes your Claude Code jobs by itself when your usage limit resets, plus your Claude usage left and session alerts, always on screen",
   "repo": "transformaiton-ai/tnet-tokentracker",
   "help": "https://www.transformaiton.net/tools/tnet-tokentracker",

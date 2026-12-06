@@ -83,6 +83,14 @@ Claude Code can also continue a session by itself after a 5-hour limit in some c
   - `Ctrl+Alt+U` shows or hides it
   - it starts with your computer
 
+## Updates
+
+Click **UPDATE** beside Help in the full desktop window. The button turns yellow when a newer version is available. Choose **Update and restart** or **Later**. Finish any active work before restarting.
+
+The installed app checks its public GitHub version on startup and once a day while open. No task content, usage history, scan results or account credentials are sent to GitHub. It downloads app files from one commit and checks their Git blob hashes before replacing the installed copy. Local user data stays in place. The previous app files remain under `~/.transformaiton/updates` for recovery.
+
+Already using an older version without the button? Run the setup command above once. Repeat setup if the shared Electron runtime changes. Browser previews and source checkouts cannot replace local desktop files.
+
 ## Privacy
 
 - It runs on your computer and uses your own Claude Code login. The login never leaves your computer except to check usage at `api.anthropic.com`, the same check Claude Code's `/usage` makes.

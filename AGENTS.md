@@ -13,7 +13,7 @@ TNet TokenTracker is a free, open-source (MIT) desktop widget from [Transformait
 
 It plays a sound and shows a notification when a session finishes or needs their input. When a limit is used up, it shows a big countdown to the reset and plays a loud party sound the moment they can work again. ALO, the Transformaiton robot, lives in the widget and reacts to how much is left.
 
-It runs on the user's own computer with their own Claude Code login. Its only network request is the usage check to `api.anthropic.com`, the same check Claude Code's `/usage` makes. To resume a session it runs the user's own `claude` command; it needs Claude Code for the terminal (the `claude` command) for that. No analytics, no tracking, no accounts.
+It runs on the user's own computer with their own Claude Code login. It also checks GitHub for updates. Its usage check goes to `api.anthropic.com`, the same check Claude Code's `/usage` makes. To resume a session it runs the user's own `claude` command; it needs Claude Code for the terminal (the `claude` command) for that. No analytics, no tracking, no accounts.
 
 ## Steps
 
@@ -68,3 +68,7 @@ Run setup again (steps 1 to 3). Settings are kept.
 ## About
 
 Made by [Transformaiton](https://www.transformaiton.net). More free tools: https://www.transformaiton.net/tools
+
+## Desktop updates
+
+For an installed copy with UPDATE beside Help, use that button for normal updates. Older versions or a changed Electron runtime require the standard installer. Release a stable update by increasing both tnet.json and app/package.json to the same numeric major.minor.patch version in one commit on main. Keep app/updater.cjs and the preload button in future versions. Run node --test tests/updater.test.cjs before publishing.
